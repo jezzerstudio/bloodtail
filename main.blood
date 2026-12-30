@@ -1,0 +1,327 @@
+namespace bloodtail
+
+// bloodtail: a colorized `tail` written in Blood (pre-alpha 0.0.28).
+// Prints the last N lines of each file (or stdin), optionally follows
+// files for appended lines, highlights -e patterns, and auto-colors
+// log level words (ERROR/FATAL/WARN/INFO/DEBUG) when color is enabled.
+
+pub fn parse_u64(s: str) -> i64 {
+    let bs: [u8] = s
+    if bs.len() == 0u64 { return -1i64 }
+    let n: i64 = 0i64
+    let i: u64 = 0u64
+    while i < bs.len() {
+        let c = bs[i]
+        if c < 48u8 || c > 57u8 { return -1i64 }
+        n = n * 10i64 + (c - 48u8).to_i64()
+        if n > 1000000000i64 { return -1i64 }
+        i += 1u64
+    }
+    n
+}
+
+// Byte offset where the last `n` lines of `data` begin. A trailing
+// newline terminates the last line instead of starting an empty one.
+pub fn tail_start(data: [u8], n: u64) -> u64 {
+    if n == 0u64 { return data.len() }
+    let i = data.len()
+    if i > 0u64 && data[i - 1u64] == 10u8 { i -= 1u64 }
+    let seen: u64 = 0u64
+    while i > 0u64 {
+        i -= 1u64
+        if data[i] == 10u8 {
+            seen += 1u64
+            if seen == n { return i + 1u64 }
+        }
+    }
+    0u64
+}
+
+pub fn match_at(data: [u8], pos: u64, pat: [u8]) -> bool {
+    if pat.len() == 0u64 || pos + pat.len() > data.len() { return false }
+    let i: u64 = 0u64
+    while i < pat.len() {
+        if data[pos + i] != pat[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+pub fn is_word(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) ||
+        (b >= 48u8 && b <= 57u8) || b == 95u8
+}
+
+// Returns the ANSI color for a log-level word starting at `pos`, or ""
+// when no whole-word level starts there. Also reports its length via
+// the second element of the pair encoded as color + "\n" + len digit:
+// simpler to have two functions.
+pub fn level_color(data: [u8], pos: u64) -> str {
+    if pos > 0u64 && is_word(data[pos - 1u64]) { return "" }
+    let words: Vec<str> = ["ERROR", "FATAL", "WARN", "WARNING", "INFO", "DEBUG", "TRACE"]
+    let colors: Vec<str> = ["1;31", "1;31", "1;33", "1;33", "32", "36", "90"]
+    let i: u64 = 0u64
+    while i < words.len() {
+        let w: [u8] = words[i]
+        if match_at(data, pos, w) {
+            let after = pos + w.len()
+            if after >= data.len() || !is_word(data[after]) {
+                return colors[i].clone()
+            }
+        }
+        i += 1u64
+    }
+    ""
+}
+
+pub fn level_len(data: [u8], pos: u64) -> u64 {
+    let words: Vec<str> = ["ERROR", "FATAL", "WARN", "WARNING", "INFO", "DEBUG", "TRACE"]
+    let i: u64 = 0u64
+    while i < words.len() {
+        let w: [u8] = words[i]
+        if match_at(data, pos, w) {
+            let after = pos + w.len()
+            if after >= data.len() || !is_word(data[after]) { return w.len() }
+        }
+        i += 1u64
+    }
+    0u64
+}
+
+// Renders one line (without its newline) into `out`, wrapping pattern
+// matches in bold magenta and level words in their level color.
+pub fn render_line(line: [u8], patterns: Vec<str>, color: bool, mut out: std.bytes.Bytes) {
+    if !color {
+        out.push_bytes(line)
+        return
+    }
+    let pos: u64 = 0u64
+    while pos < line.len() {
+        let best: u64 = 0u64
+        let pi: u64 = 0u64
+        while pi < patterns.len() {
+            let pat: [u8] = patterns[pi]
+            if pat.len() > best && match_at(line, pos, pat) { best = pat.len() }
+            pi += 1u64
+        }
+        if best > 0u64 {
+            out.push_str("\u{1b}[1;35m")
+            out.push_bytes(line[pos..pos + best])
+            out.push_str("\u{1b}[0m")
+            pos += best
+            continue
+        }
+        let lc = level_color(line, pos)
+        if lc != "" {
+            let ll = level_len(line, pos)
+            out.push_str("\u{1b}[${lc}m")
+            out.push_bytes(line[pos..pos + ll])
+            out.push_str("\u{1b}[0m")
+            pos += ll
+            continue
+        }
+        out.push_byte(line[pos])
+        pos += 1u64
+    }
+}
+
+pub fn render_block(data: [u8], patterns: Vec<str>, color: bool, mut out: std.bytes.Bytes) {
+    let start: u64 = 0u64
+    while start < data.len() {
+        let end = start
+        while end < data.len() && data[end] != 10u8 { end += 1u64 }
+        render_line(data[start..end], patterns, color, mut out)
+        if end < data.len() {
+            out.push_str("\n")
+            start = end + 1u64
+        } else {
+            start = end
+        }
+    }
+}
+
+pub fn usage() -> str {
+    "bloodtail 0.1.0 -- a colorized tail written in Blood\nusage: bloodtail [OPTIONS] [FILE...]\n  -n N, --lines N   print the last N lines (default 10)\n  -f, --follow      keep printing appended lines (files only)\n  -e WORD           highlight WORD (repeatable)\n  -q, --quiet       never print file headers\n      --color=WHEN  auto (default), always, or never\n  -h, --help        this help\n  -V, --version     version\nWith no FILE (or FILE -), reads stdin. Multiple files get ==> headers.\nLog levels ERROR/FATAL/WARN/INFO/DEBUG/TRACE are colored automatically.\n"
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let lines: u64 = 10u64
+        let follow = false
+        let quiet = false
+        let color_mode = "auto"
+        let patterns: Vec<str> = []
+        let files: Vec<str> = []
+        let no_more = false
+        let ai: u64 = 0u64
+        while ai < args.len() {
+            let a = args[ai].clone()
+            ai += 1u64
+            if !no_more && (a == "--help" || a == "-h") {
+                std.sys.Stdio.write_out(usage())?
+                return
+            } else if !no_more && (a == "--version" || a == "-V") {
+                std.sys.Stdio.write_out("bloodtail 0.1.0 (Blood 0.0.28)\n")?
+                return
+            } else if !no_more && (a == "-f" || a == "--follow") {
+                follow = true
+            } else if !no_more && (a == "-q" || a == "--quiet") {
+                quiet = true
+            } else if !no_more && (a == "-n" || a == "--lines") {
+                if ai >= args.len() || parse_u64(args[ai]) < 0i64 {
+                    std.sys.Stdio.eprintln("bloodtail: -n needs a non-negative number")
+                    std.os.exit(2u8)
+                }
+                lines = parse_u64(args[ai]).to_u64()
+                ai += 1u64
+            } else if !no_more && a.starts_with("-n") && a.len() > 2u64 {
+                let bs: [u8] = a
+                let v = parse_u64(std.text.from_utf8_slice(bs[2..bs.len()]) ?? "")
+                if v < 0i64 {
+                    std.sys.Stdio.eprintln("bloodtail: bad line count in ${a}")
+                    std.os.exit(2u8)
+                }
+                lines = v.to_u64()
+            } else if !no_more && a == "-e" {
+                if ai >= args.len() {
+                    std.sys.Stdio.eprintln("bloodtail: -e needs a word")
+                    std.os.exit(2u8)
+                }
+                patterns.push(args[ai].clone())
+                ai += 1u64
+            } else if !no_more && a.starts_with("--color=") {
+                let bs: [u8] = a
+                color_mode = std.text.from_utf8_slice(bs[8..bs.len()]) ?? "auto"
+                if color_mode != "auto" && color_mode != "always" && color_mode != "never" {
+                    std.sys.Stdio.eprintln("bloodtail: --color must be auto, always, or never")
+                    std.os.exit(2u8)
+                }
+            } else if !no_more && a == "--" {
+                no_more = true
+            } else if !no_more && a.starts_with("-") && a.len() > 1u64 && a != "-" {
+                std.sys.Stdio.eprintln("bloodtail: unknown option ${a}")
+                std.os.exit(2u8)
+            } else {
+                files.push(a.clone())
+            }
+        }
+        let color = if color_mode == "always" { true }
+            else if color_mode == "never" { false }
+            else { std.sys.ColorMode.is_enabled(std.sys.ColorMode.parse("auto") ?? .Auto, 1i32) }
+        let code: u8 = 0u8
+        if files.len() == 0u64 {
+            let data = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.into_vec()
+            let out = std.bytes.Bytes.new()
+            render_block(data[tail_start(data, lines)..data.len()], patterns, color, mut out)
+            std.sys.Stdio.write_out(out.view_of())?
+            return
+        }
+        let headers = files.len() > 1u64 && !quiet
+        let offsets: Vec<u64> = []
+        let fi: u64 = 0u64
+        while fi < files.len() {
+            let path = files[fi].clone()
+            fi += 1u64
+            if path == "-" {
+                let data = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.into_vec()
+                if headers {
+                    if fi > 1u64 { std.sys.Stdio.write_out("\n")? }
+                    std.sys.Stdio.write_out("==> standard input <==\n")?
+                }
+                let out = std.bytes.Bytes.new()
+                render_block(data[tail_start(data, lines)..data.len()], patterns, color, mut out)
+                std.sys.Stdio.write_out(out.view_of())?
+                offsets.push(0u64)
+                continue
+            }
+            let r = try std.sys.Fs.read(path)
+            if r is .Ok(data) {
+                if headers {
+                    if fi > 1u64 { std.sys.Stdio.write_out("\n")? }
+                    std.sys.Stdio.write_out("==> ${path} <==\n")?
+                }
+                let out = std.bytes.Bytes.new()
+                render_block(data[tail_start(data, lines)..data.len()], patterns, color, mut out)
+                std.sys.Stdio.write_out(out.view_of())?
+                offsets.push(data.len())
+            } else {
+                std.sys.Stdio.eprintln("bloodtail: cannot open '${path}' for reading")
+                offsets.push(0u64)
+                code = 1u8
+            }
+        }
+        if !follow {
+            if code != 0u8 { std.os.exit(code) }
+            return
+        }
+        // Follow: poll sizes, emit only complete appended lines so a
+        // half-written line is never printed (or colored) in pieces.
+        let last_shown: i64 = -1i64
+        while true {
+            std.time.sleep(std.time.Duration { ns: 250000000i64 })
+            let i: u64 = 0u64
+            while i < files.len() {
+                let path = files[i].clone()
+                let idx = i
+                i += 1u64
+                if path == "-" { continue }
+                let st = try std.sys.Fs.stat(path)
+                if st is .Ok(meta) {
+                    if meta.len < offsets[idx] {
+                        std.sys.Stdio.eprintln("bloodtail: ${path}: file truncated")
+                        offsets[idx] = 0u64
+                    }
+                    if meta.len > offsets[idx] {
+                        let r = try std.sys.Fs.read(path)
+                        if r is .Ok(data) {
+                            let from = offsets[idx]
+                            let upto = data.len()
+                            while upto > from && data[upto - 1u64] != 10u8 { upto -= 1u64 }
+                            if upto > from {
+                                if headers && last_shown != idx.to_i64() {
+                                    std.sys.Stdio.write_out("\n==> ${path} <==\n")?
+                                }
+                                last_shown = idx.to_i64()
+                                let out = std.bytes.Bytes.new()
+                                render_block(data[from..upto], patterns, color, mut out)
+                                std.sys.Stdio.write_out(out.view_of())?
+                                offsets[idx] = upto
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "tail_start picks last lines" {
+    let data = b"one\ntwo\nthree\nfour\n"
+    assert tail_start(data, 2u64) == 8u64
+    assert tail_start(data, 10u64) == 0u64
+    assert tail_start(data, 0u64) == data.len()
+    assert tail_start(b"one\ntwo", 1u64) == 4u64
+    assert tail_start(b"", 5u64) == 0u64
+    assert tail_start(b"only\n", 1u64) == 0u64
+}
+
+test "level words need word boundaries" {
+    assert level_color(b"ERROR boom", 0u64) == "1;31"
+    assert level_color(b"xERROR boom", 1u64) == ""
+    assert level_color(b"ERRORS boom", 0u64) == ""
+    assert level_color(b"a WARN b", 2u64) == "1;33"
+    assert level_color(b"INFO: ok", 0u64) == "32"
+}
+
+test "render highlights pattern and level" {
+    let out = std.bytes.Bytes.new()
+    let pats: Vec<str> = ["disk"]
+    render_line(b"ERROR disk full", pats, true, mut out)
+    let s = out.to_str() ?? ""
+    assert s.contains("\u{1b}[1;31mERROR\u{1b}[0m")
+    assert s.contains("\u{1b}[1;35mdisk\u{1b}[0m")
+    let plain = std.bytes.Bytes.new()
+    render_line(b"ERROR disk full", pats, false, mut plain)
+    assert (plain.to_str() ?? "") == "ERROR disk full"
+}

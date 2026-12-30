@@ -1,0 +1,6 @@
+Package {
+    name: "bloodtail"
+    version: "0.1.0"
+    entry: "bloodtail.main"
+    ffi: Ffi {}
+}
